@@ -1,0 +1,7 @@
+"NAME_1","hdb_count","avg_maturity_score","excellent_count","good_count","moderate_count","basic_count","poor_count","avg_schools_within_20min","avg_clinics_within_20min","avg_supermarkets_within_20min","avg_hawker_centres_within_20min","avg_parks_within_20min"
+"Central",2596,244.3,2596,0,0,0,0,8.1,40.1,18.1,6.9,9.9
+"East",2263,215.8,1829,427,0,7,0,10.7,37.6,14.7,1.7,8.3
+"West",3020,206.7,1971,1047,2,0,0,9.8,28.6,12.1,1.1,4.7
+"North-East",2951,205.8,1417,1534,0,0,0,14,37.1,14.5,1.4,8
+"North",1999,196.6,903,1096,0,0,0,11.2,29.8,14.7,0.3,3.5
+NA,18,177.8,0,18,0,0,0,6.3,10.2,8.8,0,1

@@ -1,0 +1,29 @@
+# R files
+.RData
+.Rhistory
+.Rproj.user
+*.Rproj
+
+# Python
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Large data files (optional - uncomment if you want to exclude)
+# *.gpkg
+# *.geojson
+# *.kml
+

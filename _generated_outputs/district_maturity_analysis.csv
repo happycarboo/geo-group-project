@@ -1,0 +1,6 @@
+NAME_1,area_km2,hdb_count,school_count,clinic_count,hdb_density,school_density,clinic_density,hdb_to_school_ratio,hdb_to_clinic_ratio,school_to_clinic_ratio,infrastructure_score,accessibility_score,maturity_score
+North-East,103.07087925864523,2951,74,221,28.63,0.72,2.14,39.9,13.4,0.3,31.49,1.88,19.65
+East,102.35056733958082,2263,53,194,22.11,0.52,1.9,42.7,11.7,0.3,24.529999999999998,1.84,15.45
+Central,133.48737755621443,2596,89,431,19.45,0.67,3.23,29.2,6,0.2,23.35,2.84,15.15
+North,131.0397268760821,1999,48,125,15.25,0.37,0.95,41.6,16,0.4,16.57,1.74,10.64
+West,230.20111691382405,3020,73,221,13.12,0.32,0.96,41.4,13.7,0.3,14.399999999999999,1.81,9.36

@@ -1,0 +1,1603 @@
+---
+title: "20-Minute City Analysis: Singapore"
+subtitle: "Spatial Analysis of HDB Buildings and Urban Accessibility"
+author: "Urban Planning Analysis"
+date: "`r Sys.Date()`"
+output: 
+  html_document:
+    toc: true
+    toc_float: true
+    theme: flatly
+    code_folding: show
+    fig_width: 12
+    fig_height: 8
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.width = 12,
+  fig.height = 8
+)
+```
+
+# Introduction
+
+This analysis explores the spatial distribution of HDB (Housing and Development Board) buildings in Singapore as part of a 20-minute city framework. The 20-minute city concept aims to ensure that residents can access most daily needs within a 20-minute walk, cycle, or public transport journey from their homes.
+
+## Data Sources
+
+- **Singapore Administrative Boundaries**: GADM GPKG format (`SG Map/gadm41_SGP.gpkg`)
+- **HDB Building Locations**: GeoJSON format (`HDB/HDBExistingBuilding.geojson`)
+- **HDB Building Attributes**: CSV format (`HDB/hdb_structured_data.csv`)
+- **Singapore Schools**: CSV format with coordinates (`Education/schools_with_geography.csv`)
+- **CHAS Clinics**: GeoJSON format (`Medical/CHASClinics.geojson`)
+- **Supermarkets**: CSV format with coordinates (`Retail/ListingofSupermarkets_with_geo.csv`)
+- **Hawker Centres**: CSV format with coordinates (`Eat/ListofGovernmentMarketsHawkerCentres_with_geo.csv`)
+- **Parks**: GeoJSON format (`park/NParksParksandNatureReserves.geojson`)
+
+# Data Loading and Preparation
+
+```{r load-libraries}
+# Load required libraries
+library(sf)
+library(ggplot2)
+library(dplyr)
+library(knitr)
+library(leaflet)
+library(plotly)
+```
+
+```{r load-data}
+# Load Singapore administrative boundaries
+singapore_map <- st_read("SG Map/gadm41_SGP.gpkg", layer = "ADM_ADM_1")
+
+# Load HDB building data
+hdb_buildings <- st_read("HDB/HDBExistingBuilding.geojson")
+
+# Load HDB structured data
+hdb_data <- read.csv("HDB/hdb_structured_data.csv")
+
+# Load Singapore schools data
+schools_data <- read.csv("Education/schools_with_geography.csv")
+
+# Convert schools to spatial points
+schools_sf <- schools_data %>%
+  filter(!is.na(latitude) & !is.na(longitude)) %>%
+  st_as_sf(coords = c("longitude", "latitude"), crs = 4326) %>%
+  st_transform(st_crs(singapore_map))
+
+# Load CHAS clinics data
+chas_clinics <- st_read("Medical/CHASClinics.geojson")
+
+# Load supermarkets data
+supermarkets_data <- read.csv("Retail/ListingofSupermarkets_with_geo.csv")
+
+# Convert supermarkets to spatial points
+supermarkets_sf <- supermarkets_data %>%
+  filter(!is.na(latitude) & !is.na(longitude) & 
+         geo_lookup_status == "Success") %>%
+  st_as_sf(coords = c("longitude", "latitude"), crs = 4326) %>%
+  st_transform(st_crs(singapore_map))
+
+# Load hawker centres data
+hawker_centres_data <- read.csv("Eat/ListofGovernmentMarketsHawkerCentres_with_geo.csv")
+
+# Convert hawker centres to spatial points
+hawker_centres_sf <- hawker_centres_data %>%
+  filter(!is.na(latitude) & !is.na(longitude) & 
+         geo_lookup_status == "Success") %>%
+  st_as_sf(coords = c("longitude", "latitude"), crs = 4326) %>%
+  st_transform(st_crs(singapore_map))
+
+# Load parks data
+parks <- st_read("park/NParksParksandNatureReserves.geojson")
+
+# Convert park polygons to centroids for distance calculations
+parks_centroids <- st_point_on_surface(parks)
+
+# Display basic information
+cat("Singapore Administrative Data:\n")
+cat("- Number of districts:", nrow(singapore_map), "\n")
+cat("- Districts:", paste(unique(singapore_map$NAME_1), collapse = ", "), "\n")
+cat("- Total area:", round(st_area(singapore_map) %>% sum() / 1000000, 2), "km²\n\n")
+
+cat("HDB Building Data:\n")
+cat("- Number of HDB buildings:", nrow(hdb_buildings), "\n")
+cat("- Coordinate system:", st_crs(hdb_buildings)$input, "\n")
+cat("- Bounding box:", paste(round(st_bbox(hdb_buildings), 4), collapse = ", "), "\n\n")
+
+cat("Singapore Schools Data:\n")
+cat("- Number of schools:", nrow(schools_sf), "\n")
+cat("- School types:", paste(unique(schools_data$mainlevel_code), collapse = ", "), "\n")
+cat("- Success rate:", round(sum(schools_data$geo_lookup_status == "Success" | schools_data$geo_lookup_status == "Success (Fixed)") / nrow(schools_data) * 100, 1), "%\n\n")
+
+cat("CHAS Clinics Data:\n")
+cat("- Number of clinics:", nrow(chas_clinics), "\n")
+cat("- Coordinate system:", st_crs(chas_clinics)$input, "\n")
+cat("- Bounding box:", paste(round(st_bbox(chas_clinics), 4), collapse = ", "), "\n\n")
+
+cat("Supermarkets Data:\n")
+cat("- Number of supermarkets:", nrow(supermarkets_sf), "\n")
+cat("- Successfully geocoded:", sum(supermarkets_data$geo_lookup_status == "Success", na.rm = TRUE), "\n")
+cat("- Coordinate system:", st_crs(supermarkets_sf)$input, "\n")
+cat("- Bounding box:", paste(round(st_bbox(supermarkets_sf), 4), collapse = ", "), "\n\n")
+
+cat("Hawker Centres Data:\n")
+cat("- Number of hawker centres:", nrow(hawker_centres_sf), "\n")
+cat("- Successfully geocoded:", sum(hawker_centres_data$geo_lookup_status == "Success", na.rm = TRUE), "\n")
+cat("- Coordinate system:", st_crs(hawker_centres_sf)$input, "\n")
+cat("- Bounding box:", paste(round(st_bbox(hawker_centres_sf), 4), collapse = ", "), "\n\n")
+
+cat("Parks Data:\n")
+cat("- Number of parks:", nrow(parks), "\n")
+cat("- Coordinate system:", st_crs(parks)$input, "\n")
+cat("- Bounding box:", paste(round(st_bbox(parks), 4), collapse = ", "), "\n")
+```
+
+# Singapore Administrative Structure
+
+```{r singapore-districts}
+# Create interactive Singapore districts map
+districts_map <- leaflet() %>%
+  addTiles() %>%
+  addPolygons(
+    data = singapore_map,
+    fillColor = "lightblue",
+    fillOpacity = 0.6,
+    color = "white",
+    weight = 2,
+    popup = ~paste("<b>", NAME_1, "</b><br>",
+                   "District:", NAME_1),
+    highlightOptions = highlightOptions(
+      weight = 3,
+      color = "red",
+      fillOpacity = 0.8,
+      bringToFront = TRUE
+    )
+  ) %>%
+  setView(lng = 103.8, lat = 1.35, zoom = 11)
+
+print(districts_map)
+```
+
+# HDB Building Distribution
+
+## Spatial Distribution
+
+```{r hdb-distribution}
+# Convert HDB buildings to points for visualization
+hdb_points <- st_point_on_surface(hdb_buildings)
+
+# Create interactive HDB distribution map
+hdb_map <- leaflet() %>%
+  addTiles() %>%
+  addPolygons(
+    data = singapore_map,
+    fillColor = "lightgray",
+    fillOpacity = 0.3,
+    color = "white",
+    weight = 2
+  ) %>%
+  addCircleMarkers(
+    data = hdb_points,
+    radius = 2,
+    color = "red",
+    fillOpacity = 0.6,
+    popup = ~paste("HDB Building<br>",
+                   "Name:", Name),
+    clusterOptions = markerClusterOptions()
+  ) %>%
+  setView(lng = 103.8, lat = 1.35, zoom = 11)
+
+print(hdb_map)
+```
+
+## District-wise Analysis
+
+```{r district-analysis}
+# Perform spatial join to assign HDB buildings to districts
+hdb_with_districts <- st_join(hdb_points, singapore_map, join = st_within)
+
+# Count HDB buildings per district
+district_counts <- hdb_with_districts %>%
+  st_drop_geometry() %>%
+  group_by(NAME_1) %>%
+  summarise(
+    hdb_count = n(),
+    .groups = 'drop'
+  ) %>%
+  arrange(desc(hdb_count))
+
+# Display results
+kable(district_counts, 
+      col.names = c("District", "HDB Buildings"),
+      caption = "HDB Buildings by District")
+
+# Create district-wise visualization
+singapore_with_counts <- singapore_map %>%
+  left_join(district_counts, by = "NAME_1") %>%
+  mutate(hdb_count = ifelse(is.na(hdb_count), 0, hdb_count))
+
+p_district_analysis <- ggplot() +
+  geom_sf(data = singapore_with_counts, aes(fill = hdb_count), color = "white", size = 0.5) +
+  geom_sf(data = hdb_points, color = "red", size = 0.1, alpha = 0.6) +
+  scale_fill_viridis_c(name = "HDB Count", option = "plasma") +
+  labs(title = "HDB Buildings by Singapore District",
+       subtitle = "Districts colored by number of HDB buildings") +
+  theme_minimal() +
+  theme(
+    legend.position = "right",
+    plot.title = element_text(size = 16, face = "bold")
+  ) +
+  coord_sf()
+
+print(p_district_analysis)
+```
+
+# Singapore Schools Distribution
+
+## School Locations
+
+```{r schools-distribution}
+# Create interactive schools distribution map
+schools_map <- leaflet() %>%
+  addTiles() %>%
+  addPolygons(
+    data = singapore_map,
+    fillColor = "lightgray",
+    fillOpacity = 0.3,
+    color = "white",
+    weight = 2
+  ) %>%
+  addCircleMarkers(
+    data = schools_sf,
+    radius = 4,
+    color = "blue",
+    fillOpacity = 0.8,
+    popup = ~paste("School<br>",
+                   "Name:", school_name, "<br>",
+                   "Type:", mainlevel_code, "<br>",
+                   "Address:", address),
+    clusterOptions = markerClusterOptions()
+  ) %>%
+  setView(lng = 103.8, lat = 1.35, zoom = 11)
+
+print(schools_map)
+```
+
+## School Types Analysis
+
+```{r school-types}
+# Analyze school types
+school_types <- schools_data %>%
+  filter(!is.na(latitude) & !is.na(longitude)) %>%
+  group_by(mainlevel_code) %>%
+  summarise(
+    count = n(),
+    percentage = round(n() / nrow(schools_data) * 100, 1),
+    .groups = 'drop'
+  ) %>%
+  arrange(desc(count))
+
+# Display school types
+kable(school_types, 
+      col.names = c("School Type", "Count", "Percentage (%)"),
+      caption = "Distribution of School Types in Singapore")
+
+# Create school types visualization
+p_school_types <- ggplot(school_types, aes(x = reorder(mainlevel_code, count), y = count)) +
+  geom_col(fill = "steelblue", alpha = 0.7) +
+  geom_text(aes(label = count), hjust = -0.1, size = 3) +
+  labs(title = "Singapore Schools by Type",
+       x = "School Type",
+       y = "Number of Schools") +
+  theme_minimal() +
+  coord_flip()
+
+print(p_school_types)
+```
+
+## Schools by District
+
+```{r schools-by-district}
+# Perform spatial join to assign schools to districts
+schools_with_districts <- st_join(schools_sf, singapore_map, join = st_within)
+
+# Count schools per district
+school_district_counts <- schools_with_districts %>%
+  st_drop_geometry() %>%
+  group_by(NAME_1) %>%
+  summarise(
+    school_count = n(),
+    .groups = 'drop'
+  ) %>%
+  arrange(desc(school_count))
+
+# Display results
+kable(school_district_counts, 
+      col.names = c("District", "School Count"),
+      caption = "Schools by District")
+
+# Create district-wise schools visualization
+singapore_with_schools <- singapore_map %>%
+  left_join(school_district_counts, by = "NAME_1") %>%
+  mutate(school_count = ifelse(is.na(school_count), 0, school_count))
+
+p_schools_by_district <- ggplot() +
+  geom_sf(data = singapore_with_schools, aes(fill = school_count), color = "white", size = 0.5) +
+  geom_sf(data = schools_sf, color = "blue", size = 0.8, alpha = 0.7) +
+  scale_fill_viridis_c(name = "School Count", option = "plasma") +
+  labs(title = "Schools Distribution by Singapore District",
+       subtitle = "Districts colored by number of schools") +
+  theme_minimal() +
+  theme(
+    legend.position = "right",
+    plot.title = element_text(size = 16, face = "bold")
+  ) +
+  coord_sf()
+
+print(p_schools_by_district)
+```
+
+# CHAS Clinics Distribution
+
+## Clinic Locations
+
+```{r chas-distribution}
+# Create interactive CHAS clinics distribution map
+clinics_map <- leaflet() %>%
+  addTiles() %>%
+  addPolygons(
+    data = singapore_map,
+    fillColor = "lightgray",
+    fillOpacity = 0.3,
+    color = "white",
+    weight = 2
+  ) %>%
+  addCircleMarkers(
+    data = chas_clinics,
+    radius = 4,
+    color = "green",
+    fillOpacity = 0.8,
+    popup = ~paste("CHAS Clinic<br>",
+                   "Name:", Name),
+    clusterOptions = markerClusterOptions()
+  ) %>%
+  setView(lng = 103.8, lat = 1.35, zoom = 11)
+
+print(clinics_map)
+```
+
+## Clinics by District
+
+```{r chas-by-district}
+# Perform spatial join to assign clinics to districts
+chas_with_districts <- st_join(chas_clinics, singapore_map, join = st_within)
+
+# Count clinics per district
+chas_district_counts <- chas_with_districts %>%
+  st_drop_geometry() %>%
+  group_by(NAME_1) %>%
+  summarise(
+    clinic_count = n(),
+    .groups = 'drop'
+  ) %>%
+  arrange(desc(clinic_count))
+
+# Display results
+kable(chas_district_counts, 
+      col.names = c("District", "Clinic Count"),
+      caption = "CHAS Clinics by District")
+
+# Create district-wise clinics visualization
+singapore_with_chas <- singapore_map %>%
+  left_join(chas_district_counts, by = "NAME_1") %>%
+  mutate(clinic_count = ifelse(is.na(clinic_count), 0, clinic_count))
+
+p_chas_by_district <- ggplot() +
+  geom_sf(data = singapore_with_chas, aes(fill = clinic_count), color = "white", size = 0.5) +
+  geom_sf(data = chas_clinics, color = "green", size = 0.8, alpha = 0.7) +
+  scale_fill_viridis_c(name = "Clinic Count", option = "plasma") +
+  labs(title = "CHAS Clinics Distribution by Singapore District",
+       subtitle = "Districts colored by number of clinics") +
+  theme_minimal() +
+  theme(
+    legend.position = "right",
+    plot.title = element_text(size = 16, face = "bold")
+  ) +
+  coord_sf()
+
+print(p_chas_by_district)
+```
+
+# Combined HDB, Schools, and Clinics Analysis
+
+```{r combined-analysis}
+# Create comprehensive interactive map
+combined_map <- leaflet() %>%
+  addTiles() %>%
+  addPolygons(
+    data = singapore_map,
+    fillColor = "lightblue",
+    fillOpacity = 0.3,
+    color = "white",
+    weight = 2,
+    popup = ~paste("<b>", NAME_1, "</b><br>",
+                   "District:", NAME_1),
+    group = "Districts"
+  ) %>%
+  addCircleMarkers(
+    data = hdb_points,
+    radius = 2,
+    color = "red",
+    fillOpacity = 0.6,
+    popup = ~paste("HDB Building<br>",
+                   "Name:", Name),
+    group = "HDB Buildings"
+  ) %>%
+  addCircleMarkers(
+    data = schools_sf,
+    radius = 4,
+    color = "blue",
+    fillOpacity = 0.8,
+    popup = ~paste("School<br>",
+                   "Name:", school_name, "<br>",
+                   "Type:", mainlevel_code, "<br>",
+                   "Address:", address),
+    group = "Schools"
+  ) %>%
+  addCircleMarkers(
+    data = chas_clinics,
+    radius = 4,
+    color = "green",
+    fillOpacity = 0.8,
+    popup = ~paste("CHAS Clinic<br>",
+                   "Name:", Name),
+    group = "CHAS Clinics"
+  ) %>%
+  addCircleMarkers(
+    data = supermarkets_sf,
+    radius = 4,
+    color = "orange",
+    fillOpacity = 0.8,
+    popup = ~paste("Supermarket<br>",
+                   "Name:", business_name, "<br>",
+                   "Address:", premise_address),
+    group = "Supermarkets"
+  ) %>%
+  addCircleMarkers(
+    data = hawker_centres_sf,
+    radius = 4,
+    color = "purple",
+    fillOpacity = 0.8,
+    popup = ~paste("Hawker Centre<br>",
+                   "Name:", name_of_centre, "<br>",
+                   "Type:", type_of_centre, "<br>",
+                   "Location:", location_of_centre),
+    group = "Hawker Centres"
+  ) %>%
+  addPolygons(
+    data = parks,
+    fillColor = "darkgreen",
+    fillOpacity = 0.4,
+    color = "green",
+    weight = 2,
+    popup = ~paste("Park<br>",
+                   "Name:", NAME, "<br>",
+                   "Type:", L_CODE, "<br>",
+                   "Area:", round(Shape_Area / 1000000, 2), "km²"),
+    group = "Parks"
+  ) %>%
+  addLayersControl(
+    overlayGroups = c("Districts", "HDB Buildings", "Schools", "CHAS Clinics", "Supermarkets", "Hawker Centres", "Parks"),
+    options = layersControlOptions(collapsed = FALSE)
+  ) %>%
+  setView(lng = 103.8, lat = 1.35, zoom = 11)
+
+print(combined_map)
+
+# Calculate combined metrics
+cat("Combined Urban Infrastructure Metrics:\n")
+cat("- HDB buildings:", nrow(hdb_points), "\n")
+cat("- Schools:", nrow(schools_sf), "\n")
+cat("- CHAS clinics:", nrow(chas_clinics), "\n")
+cat("- Supermarkets:", nrow(supermarkets_sf), "\n")
+cat("- Hawker Centres:", nrow(hawker_centres_sf), "\n")
+cat("- Parks:", nrow(parks), "\n")
+cat("- HDB to School ratio:", round(nrow(hdb_points) / nrow(schools_sf), 1), ":1\n")
+cat("- HDB to Clinic ratio:", round(nrow(hdb_points) / nrow(chas_clinics), 1), ":1\n")
+cat("- HDB to Supermarket ratio:", round(nrow(hdb_points) / nrow(supermarkets_sf), 1), ":1\n")
+cat("- HDB to Hawker Centre ratio:", round(nrow(hdb_points) / nrow(hawker_centres_sf), 1), ":1\n")
+cat("- HDB to Park ratio:", round(nrow(hdb_points) / nrow(parks), 1), ":1\n")
+cat("- School to Clinic ratio:", round(nrow(schools_sf) / nrow(chas_clinics), 1), ":1\n")
+cat("- Average schools per district:", round(mean(school_district_counts$school_count), 1), "\n")
+cat("- Average clinics per district:", round(mean(chas_district_counts$clinic_count), 1), "\n")
+```
+
+# Postal Code Analysis
+
+```{r postal-analysis}
+# Analyze postal codes from structured data
+hdb_postal_analysis <- hdb_data %>%
+  mutate(
+    postal_sector = substr(POSTAL_COD, 1, 2),
+    postal_district = substr(POSTAL_COD, 1, 1)
+  ) %>%
+  group_by(postal_sector) %>%
+  summarise(
+    building_count = n(),
+    unique_blocks = n_distinct(BLK_NO),
+    .groups = 'drop'
+  ) %>%
+  arrange(desc(building_count))
+
+# Display top 10 postal sectors
+kable(head(hdb_postal_analysis, 10),
+      col.names = c("Postal Sector", "Building Count", "Unique Blocks"),
+      caption = "Top 10 Postal Sectors by HDB Building Count")
+```
+
+# 20-Minute City Framework
+
+## Accessibility Analysis
+
+```{r accessibility-analysis}
+# Calculate basic accessibility metrics
+total_hdb <- nrow(hdb_points)
+total_area <- st_area(singapore_map) %>% sum() / 1000000
+hdb_density <- total_hdb / total_area
+
+cat("20-Minute City Accessibility Metrics:\n")
+cat("- HDB building density:", round(hdb_density, 2), "buildings per km²\n")
+cat("- Average buildings per district:", round(mean(district_counts$hdb_count), 0), "\n")
+cat("- Most HDB-dense district:", district_counts$NAME_1[1], "(", district_counts$hdb_count[1], "buildings)\n")
+cat("- Least HDB-dense district:", district_counts$NAME_1[nrow(district_counts)], "(", district_counts$hdb_count[nrow(district_counts)], "buildings)\n")
+```
+
+## Interactive Map
+
+```{r interactive-map}
+# Create interactive map
+leaflet_map <- leaflet() %>%
+  addTiles() %>%
+  addPolygons(
+    data = singapore_map,
+    fillColor = "lightblue",
+    fillOpacity = 0.3,
+    color = "white",
+    weight = 2,
+    popup = ~paste("<b>", NAME_1, "</b><br>",
+                   "District:", NAME_1)
+  ) %>%
+  addCircleMarkers(
+    data = hdb_points,
+    radius = 2,
+    color = "red",
+    fillOpacity = 0.6,
+    popup = ~paste("HDB Building<br>",
+                   "Name:", Name),
+    group = "HDB Buildings"
+  ) %>%
+  addCircleMarkers(
+    data = schools_sf,
+    radius = 4,
+    color = "blue",
+    fillOpacity = 0.8,
+    popup = ~paste("School<br>",
+                   "Name:", school_name, "<br>",
+                   "Type:", mainlevel_code, "<br>",
+                   "Address:", address),
+    group = "Schools"
+  ) %>%
+  addCircleMarkers(
+    data = chas_clinics,
+    radius = 4,
+    color = "green",
+    fillOpacity = 0.8,
+    popup = ~paste("CHAS Clinic<br>",
+                   "Name:", Name),
+    group = "CHAS Clinics"
+  ) %>%
+  addCircleMarkers(
+    data = supermarkets_sf,
+    radius = 4,
+    color = "orange",
+    fillOpacity = 0.8,
+    popup = ~paste("Supermarket<br>",
+                   "Name:", business_name, "<br>",
+                   "Address:", premise_address),
+    group = "Supermarkets"
+  ) %>%
+  addCircleMarkers(
+    data = hawker_centres_sf,
+    radius = 4,
+    color = "purple",
+    fillOpacity = 0.8,
+    popup = ~paste("Hawker Centre<br>",
+                   "Name:", name_of_centre, "<br>",
+                   "Type:", type_of_centre, "<br>",
+                   "Location:", location_of_centre),
+    group = "Hawker Centres"
+  ) %>%
+  addPolygons(
+    data = parks,
+    fillColor = "darkgreen",
+    fillOpacity = 0.4,
+    color = "green",
+    weight = 2,
+    popup = ~paste("Park<br>",
+                   "Name:", NAME, "<br>",
+                   "Type:", L_CODE),
+    group = "Parks"
+  ) %>%
+  addLayersControl(
+    overlayGroups = c("HDB Buildings", "Schools", "CHAS Clinics", "Supermarkets", "Hawker Centres", "Parks"),
+    options = layersControlOptions(collapsed = FALSE)
+  ) %>%
+  setView(lng = 103.8, lat = 1.35, zoom = 11)
+
+print(leaflet_map)
+```
+
+# 20-Minute City Maturity Assessment
+
+## Methodology
+
+This section implements a comprehensive maturity assessment for Singapore's residential areas based on the **20-minute city concept**. The concept states that residents should be able to reach essential services (education, healthcare, parks, retail, food) within a 20-minute walk from their homes.
+
+### Walking Distance Parameters
+
+- **Walking Speed**: 80 meters/minute (average comfortable walking pace)
+- **20-minute Walking Distance**: **1,600 meters (1.6 km)**
+- **Coordinate System**: SVY21 (EPSG:3414) - Singapore's official projected system for accurate distance calculations
+
+### Maturity Scoring System (0-250 scale)
+
+**School Accessibility (50 points maximum):**
+- 25 points: At least 1 school within 20-minute walk
+- Up to 25 additional points: Multiple schools (5 points per school, capped at 5 schools)
+
+**Clinic Accessibility (50 points maximum):**
+- 25 points: At least 1 clinic within 20-minute walk
+- Up to 25 additional points: Multiple clinics (5 points per clinic, capped at 5 clinics)
+
+**Supermarket Accessibility (50 points maximum):**
+- 25 points: At least 1 supermarket within 20-minute walk
+- Up to 25 additional points: Multiple supermarkets (5 points per supermarket, capped at 5 supermarkets)
+
+**Food Accessibility (50 points maximum) - TWO-TIER SYSTEM:**
+- **Tier 1 (Preferred)**: Hawker Centres
+- **Tier 2 (Fallback)**: Certificate Grading restaurants
+- If hawker centres available: Use hawker centre count
+- If no hawker centres: Use certificate grading restaurant count
+- 25 points: Has at least 1 food establishment within 20-minute walk
+- Up to 25 additional points: Multiple establishments (5 points per establishment, capped at 5)
+
+**Park Accessibility (50 points maximum):**
+- 25 points: At least 1 park within 20-minute walk
+- Up to 25 additional points: Multiple parks (5 points per park, capped at 5 parks)
+
+**Maturity Levels:**
+- **Excellent** (200-250): Outstanding accessibility to schools, clinics, supermarkets, food establishments (hawker centres or restaurants), and parks
+- **Good** (150-199): Good accessibility with room for improvement
+- **Moderate** (100-149): Moderate accessibility, needs enhancement
+- **Basic** (50-99): Basic accessibility, significant gaps
+- **Poor** (0-49): Limited accessibility, requires urgent attention
+
+```{r maturity-setup}
+# Define walking distance parameters
+WALKING_DISTANCE_20MIN <- 1600  # meters (20 min × 80 m/min)
+
+cat("20-MINUTE CITY MATURITY ASSESSMENT\n")
+cat("================================================\n")
+cat("Walking speed: 80 meters/minute\n")
+cat("20-minute walking distance:", WALKING_DISTANCE_20MIN, "meters (1.6 km)\n\n")
+```
+
+## Buffer Analysis and Accessibility Calculation
+
+```{r accessibility-calculation}
+# Transform all data to SVY21 (EPSG:3414) for accurate distance calculations
+cat("Transforming to SVY21 coordinate system...\n")
+hdb_points_proj <- st_transform(hdb_points, 3414)
+schools_sf_proj <- st_transform(schools_sf, 3414)
+chas_clinics_proj <- st_transform(chas_clinics, 3414)
+supermarkets_sf_proj <- st_transform(supermarkets_sf, 3414)
+hawker_centres_sf_proj <- st_transform(hawker_centres_sf, 3414)
+parks_centroids_proj <- st_transform(parks_centroids, 3414)
+
+# Load and transform certificate grading data (Tier 2 food access)
+certificate_grading <- st_read("Eat/CertificateGradingInfoofLicensedEatingEstablishmentsGEOJSON.geojson", quiet = TRUE)
+certificate_grading_points <- st_point_on_surface(certificate_grading)
+certificate_grading_proj <- st_transform(certificate_grading_points, 3414)
+
+singapore_map_proj <- st_transform(singapore_map, 3414)
+
+# Calculate accessibility for each HDB building
+cat("Calculating accessibility for", nrow(hdb_points_proj), "HDB buildings...\n")
+
+hdb_accessibility <- data.frame(
+  hdb_id = 1:nrow(hdb_points_proj),
+  hdb_name = hdb_points_proj$Name,
+  schools_within_20min = 0,
+  clinics_within_20min = 0,
+  supermarkets_within_20min = 0,
+  hawker_centres_within_20min = 0,
+  certificate_grading_within_20min = 0,  # Tier 2 food access
+  parks_within_20min = 0,
+  nearest_school_dist = NA,
+  nearest_clinic_dist = NA,
+  nearest_supermarket_dist = NA,
+  nearest_hawker_dist = NA,
+  nearest_certificate_grading_dist = NA,  # Tier 2 food access
+  nearest_park_dist = NA
+)
+
+# Calculate distances
+for (i in 1:nrow(hdb_points_proj)) {
+  # Schools
+  school_distances <- st_distance(hdb_points_proj[i,], schools_sf_proj)
+  school_distances_m <- as.numeric(school_distances)  # Convert to numeric meters
+  hdb_accessibility$schools_within_20min[i] <- sum(school_distances_m <= WALKING_DISTANCE_20MIN)
+  hdb_accessibility$nearest_school_dist[i] <- min(school_distances_m)
+  
+  # Clinics
+  clinic_distances <- st_distance(hdb_points_proj[i,], chas_clinics_proj)
+  clinic_distances_m <- as.numeric(clinic_distances)  # Convert to numeric meters
+  hdb_accessibility$clinics_within_20min[i] <- sum(clinic_distances_m <= WALKING_DISTANCE_20MIN)
+  hdb_accessibility$nearest_clinic_dist[i] <- min(clinic_distances_m)
+  
+  # Supermarkets
+  supermarket_distances <- st_distance(hdb_points_proj[i,], supermarkets_sf_proj)
+  supermarket_distances_m <- as.numeric(supermarket_distances)  # Convert to numeric meters
+  hdb_accessibility$supermarkets_within_20min[i] <- sum(supermarket_distances_m <= WALKING_DISTANCE_20MIN)
+  hdb_accessibility$nearest_supermarket_dist[i] <- min(supermarket_distances_m)
+  
+  # Hawker Centres (Tier 1 food access)
+  hawker_distances <- st_distance(hdb_points_proj[i,], hawker_centres_sf_proj)
+  hawker_distances_m <- as.numeric(hawker_distances)  # Convert to numeric meters
+  hdb_accessibility$hawker_centres_within_20min[i] <- sum(hawker_distances_m <= WALKING_DISTANCE_20MIN)
+  hdb_accessibility$nearest_hawker_dist[i] <- min(hawker_distances_m)
+  
+  # Certificate Grading Restaurants (Tier 2 food access)
+  cert_grading_distances <- st_distance(hdb_points_proj[i,], certificate_grading_proj)
+  cert_grading_distances_m <- as.numeric(cert_grading_distances)  # Convert to numeric meters
+  hdb_accessibility$certificate_grading_within_20min[i] <- sum(cert_grading_distances_m <= WALKING_DISTANCE_20MIN)
+  hdb_accessibility$nearest_certificate_grading_dist[i] <- min(cert_grading_distances_m)
+  
+  # Parks
+  park_distances <- st_distance(hdb_points_proj[i,], parks_centroids_proj)
+  park_distances_m <- as.numeric(park_distances)  # Convert to numeric meters
+  hdb_accessibility$parks_within_20min[i] <- sum(park_distances_m <= WALKING_DISTANCE_20MIN)
+  hdb_accessibility$nearest_park_dist[i] <- min(park_distances_m)
+  
+  if (i %% 2000 == 0) cat("  Processed", i, "/", nrow(hdb_points_proj), "\n")
+}
+
+cat("Accessibility calculation complete!\n")
+```
+
+## Maturity Score Calculation
+
+```{r maturity-scores}
+# Calculate maturity scores
+hdb_maturity <- hdb_accessibility %>%
+  mutate(
+    # School accessibility score (0-50 points)
+    school_access_score = ifelse(schools_within_20min > 0, 25, 0) + 
+                         pmin(schools_within_20min * 5, 25),
+    
+    # Clinic accessibility score (0-50 points)
+    clinic_access_score = ifelse(clinics_within_20min > 0, 25, 0) + 
+                         pmin(clinics_within_20min * 5, 25),
+    
+    # Supermarket accessibility score (0-50 points)
+    supermarket_access_score = ifelse(supermarkets_within_20min > 0, 25, 0) + 
+                              pmin(supermarkets_within_20min * 5, 25),
+    
+    # Food access score (0-50 points) - TWO-TIER SYSTEM:
+    # Tier 1 (Preferred): Hawker Centres
+    # Tier 2 (Fallback): Certificate Grading restaurants
+    food_access_count = ifelse(hawker_centres_within_20min > 0, 
+                               hawker_centres_within_20min, 
+                               certificate_grading_within_20min),
+    food_access_score = ifelse(food_access_count > 0, 25, 0) + 
+                        pmin(food_access_count * 5, 25),
+    # Also keep separate hawker score for reporting
+    hawker_access_score = ifelse(hawker_centres_within_20min > 0, 25, 0) + 
+                         pmin(hawker_centres_within_20min * 5, 25),
+    
+    # Park accessibility score (0-50 points)
+    park_access_score = ifelse(parks_within_20min > 0, 25, 0) + 
+                       pmin(parks_within_20min * 5, 25),
+    
+    # Total maturity score (0-250)
+    # Uses two-tier food access system
+    maturity_score = school_access_score + clinic_access_score + supermarket_access_score + 
+                     food_access_score + park_access_score,
+    
+    # Maturity classification (adjusted for 250-point scale)
+    maturity_level = case_when(
+      maturity_score >= 200 ~ "Excellent",
+      maturity_score >= 150 ~ "Good",
+      maturity_score >= 100 ~ "Moderate",
+      maturity_score >= 50 ~ "Basic",
+      TRUE ~ "Poor"
+    ),
+    
+    # Distance classifications
+    school_access_level = case_when(
+      nearest_school_dist <= 400 ~ "Very Close (<5 min)",
+      nearest_school_dist <= 800 ~ "Close (5-10 min)",
+      nearest_school_dist <= 1600 ~ "Walkable (10-20 min)",
+      TRUE ~ "Beyond 20 min"
+    ),
+    
+    clinic_access_level = case_when(
+      nearest_clinic_dist <= 400 ~ "Very Close (<5 min)",
+      nearest_clinic_dist <= 800 ~ "Close (5-10 min)",
+      nearest_clinic_dist <= 1600 ~ "Walkable (10-20 min)",
+      TRUE ~ "Beyond 20 min"
+    ),
+    
+    supermarket_access_level = case_when(
+      nearest_supermarket_dist <= 400 ~ "Very Close (<5 min)",
+      nearest_supermarket_dist <= 800 ~ "Close (5-10 min)",
+      nearest_supermarket_dist <= 1600 ~ "Walkable (10-20 min)",
+      TRUE ~ "Beyond 20 min"
+    ),
+    
+    hawker_access_level = case_when(
+      nearest_hawker_dist <= 400 ~ "Very Close (<5 min)",
+      nearest_hawker_dist <= 800 ~ "Close (5-10 min)",
+      nearest_hawker_dist <= 1600 ~ "Walkable (10-20 min)",
+      TRUE ~ "Beyond 20 min"
+    ),
+    
+    park_access_level = case_when(
+      nearest_park_dist <= 400 ~ "Very Close (<5 min)",
+      nearest_park_dist <= 800 ~ "Close (5-10 min)",
+      nearest_park_dist <= 1600 ~ "Walkable (10-20 min)",
+      TRUE ~ "Beyond 20 min"
+    )
+  )
+
+# Add geometry back
+hdb_maturity_sf <- hdb_points_proj %>%
+  mutate(hdb_id = 1:nrow(hdb_points_proj)) %>%
+  left_join(hdb_maturity, by = "hdb_id")
+
+cat("Maturity scores calculated for all HDB buildings!\n")
+```
+
+## Maturity Assessment Results
+
+### Overall Accessibility Statistics
+
+```{r maturity-stats}
+# Overall statistics
+maturity_summary <- data.frame(
+  Metric = c(
+    "HDB with School (20-min walk)",
+    "HDB with Clinic (20-min walk)",
+    "HDB with Supermarket (20-min walk)",
+    "HDB with Hawker Centre (20-min walk)",
+    "HDB with Park (20-min walk)",
+    "Avg Schools per HDB",
+    "Avg Clinics per HDB",
+    "Avg Supermarkets per HDB",
+    "Avg Hawker Centres per HDB",
+    "Avg Parks per HDB",
+    "Avg Distance to Nearest School",
+    "Avg Distance to Nearest Clinic",
+    "Avg Distance to Nearest Supermarket",
+    "Avg Distance to Nearest Hawker Centre",
+    "Avg Distance to Nearest Park",
+    "Median Distance to School",
+    "Median Distance to Clinic",
+    "Median Distance to Supermarket",
+    "Median Distance to Hawker Centre",
+    "Median Distance to Park"
+  ),
+  Value = c(
+    paste0(sum(hdb_maturity$schools_within_20min > 0), " (", 
+           round(sum(hdb_maturity$schools_within_20min > 0) / nrow(hdb_maturity) * 100, 1), "%)"),
+    paste0(sum(hdb_maturity$clinics_within_20min > 0), " (", 
+           round(sum(hdb_maturity$clinics_within_20min > 0) / nrow(hdb_maturity) * 100, 1), "%)"),
+    paste0(sum(hdb_maturity$supermarkets_within_20min > 0), " (", 
+           round(sum(hdb_maturity$supermarkets_within_20min > 0) / nrow(hdb_maturity) * 100, 1), "%)"),
+    paste0(sum(hdb_maturity$hawker_centres_within_20min > 0), " (", 
+           round(sum(hdb_maturity$hawker_centres_within_20min > 0) / nrow(hdb_maturity) * 100, 1), "%)"),
+    paste0(sum(hdb_maturity$parks_within_20min > 0), " (", 
+           round(sum(hdb_maturity$parks_within_20min > 0) / nrow(hdb_maturity) * 100, 1), "%)"),
+    round(mean(hdb_maturity$schools_within_20min), 1),
+    round(mean(hdb_maturity$clinics_within_20min), 1),
+    round(mean(hdb_maturity$supermarkets_within_20min), 1),
+    round(mean(hdb_maturity$hawker_centres_within_20min), 1),
+    round(mean(hdb_maturity$parks_within_20min), 1),
+    paste(round(mean(hdb_maturity$nearest_school_dist, na.rm = TRUE), 0), "meters"),
+    paste(round(mean(hdb_maturity$nearest_clinic_dist, na.rm = TRUE), 0), "meters"),
+    paste(round(mean(hdb_maturity$nearest_supermarket_dist, na.rm = TRUE), 0), "meters"),
+    paste(round(mean(hdb_maturity$nearest_hawker_dist, na.rm = TRUE), 0), "meters"),
+    paste(round(mean(hdb_maturity$nearest_park_dist, na.rm = TRUE), 0), "meters"),
+    paste(round(median(hdb_maturity$nearest_school_dist, na.rm = TRUE), 0), "meters"),
+    paste(round(median(hdb_maturity$nearest_clinic_dist, na.rm = TRUE), 0), "meters"),
+    paste(round(median(hdb_maturity$nearest_supermarket_dist, na.rm = TRUE), 0), "meters"),
+    paste(round(median(hdb_maturity$nearest_hawker_dist, na.rm = TRUE), 0), "meters"),
+    paste(round(median(hdb_maturity$nearest_park_dist, na.rm = TRUE), 0), "meters")
+  )
+)
+
+kable(maturity_summary, 
+      caption = "Overall 20-Minute City Accessibility Statistics")
+```
+
+### Maturity Level Distribution
+
+```{r maturity-distribution}
+# Maturity distribution
+maturity_dist <- hdb_maturity %>%
+  group_by(maturity_level) %>%
+  summarise(
+    Count = n(),
+    Percentage = round(n() / nrow(hdb_maturity) * 100, 1),
+    .groups = 'drop'
+  ) %>%
+  arrange(desc(Count))
+
+kable(maturity_dist,
+      col.names = c("Maturity Level", "HDB Count", "Percentage (%)"),
+      caption = "Distribution of HDB Buildings by Maturity Level")
+
+# Create visualization
+ggplot(maturity_dist, aes(x = reorder(maturity_level, -Count), y = Count, fill = maturity_level)) +
+  geom_col() +
+  geom_text(aes(label = paste0(Count, "\n(", Percentage, "%)")), vjust = -0.3, size = 3) +
+  scale_fill_manual(values = c("Excellent" = "#4575b4", "Good" = "#91bfdb", 
+                               "Moderate" = "#fee090", "Basic" = "#fc8d59", 
+                               "Poor" = "#d73027")) +
+  labs(title = "20-Minute City Maturity Distribution",
+       subtitle = "HDB Buildings by Accessibility Level",
+       x = "Maturity Level",
+       y = "Number of HDB Buildings") +
+  theme_minimal() +
+  theme(legend.position = "none",
+        plot.title = element_text(size = 16, face = "bold"))
+```
+
+### District-Level Maturity Analysis
+
+```{r district-maturity}
+# District-level analysis
+hdb_maturity_with_districts <- st_join(hdb_maturity_sf, singapore_map_proj, join = st_within)
+
+district_maturity_summary <- hdb_maturity_with_districts %>%
+  st_drop_geometry() %>%
+  group_by(NAME_1) %>%
+  summarise(
+    HDB_Count = n(),
+    Avg_Maturity_Score = round(mean(maturity_score, na.rm = TRUE), 1),
+    Excellent = sum(maturity_level == "Excellent"),
+    Good = sum(maturity_level == "Good"),
+    Moderate = sum(maturity_level == "Moderate"),
+    Basic = sum(maturity_level == "Basic"),
+    Poor = sum(maturity_level == "Poor"),
+    Avg_Schools_20min = round(mean(schools_within_20min, na.rm = TRUE), 1),
+    Avg_Clinics_20min = round(mean(clinics_within_20min, na.rm = TRUE), 1),
+    Avg_Supermarkets_20min = round(mean(supermarkets_within_20min, na.rm = TRUE), 1),
+    Avg_Hawker_Centres_20min = round(mean(hawker_centres_within_20min, na.rm = TRUE), 1),
+    Avg_Parks_20min = round(mean(parks_within_20min, na.rm = TRUE), 1),
+    .groups = 'drop'
+  ) %>%
+  arrange(desc(Avg_Maturity_Score))
+
+kable(district_maturity_summary,
+      caption = "District-Level 20-Minute City Maturity Rankings")
+
+# Visualize district maturity
+ggplot(district_maturity_summary, aes(x = reorder(NAME_1, Avg_Maturity_Score), y = Avg_Maturity_Score)) +
+  geom_col(fill = "#4575b4", alpha = 0.7) +
+  geom_text(aes(label = Avg_Maturity_Score), hjust = -0.2, size = 4) +
+  coord_flip() +
+  labs(title = "Average Maturity Score by District",
+       subtitle = "Higher scores indicate better accessibility to schools, clinics, supermarkets, hawker centres, and parks",
+       x = "District",
+       y = "Average Maturity Score (0-250)") +
+  theme_minimal() +
+  theme(plot.title = element_text(size = 16, face = "bold"))
+```
+
+## Interactive Maturity Map with Buffer Visualization
+
+```{r maturity-map, fig.height=10}
+# Sample HDB buildings for buffer visualization
+set.seed(42)
+sample_indices <- sample(1:nrow(hdb_maturity_sf), min(50, nrow(hdb_maturity_sf)))
+hdb_sample <- hdb_maturity_sf[sample_indices, ]
+
+# Create 20-minute walking buffers
+hdb_buffers <- st_buffer(hdb_sample, WALKING_DISTANCE_20MIN)
+
+# Transform back to WGS84 for leaflet (if not already done)
+if (!exists("schools_wgs84")) {
+  schools_wgs84 <- st_transform(schools_sf_proj, 4326)
+  clinics_wgs84 <- st_transform(chas_clinics_proj, 4326)
+  supermarkets_wgs84 <- st_transform(supermarkets_sf_proj, 4326)
+  hawker_wgs84 <- st_transform(hawker_centres_sf_proj, 4326)
+  parks_wgs84 <- st_transform(parks, 4326)
+}
+hdb_maturity_wgs84 <- st_transform(hdb_maturity_sf, 4326)
+hdb_buffers_wgs84 <- st_transform(hdb_buffers, 4326)
+
+# Color palette
+maturity_colors <- c("Poor" = "#d73027", "Basic" = "#fc8d59", 
+                     "Moderate" = "#fee090", "Good" = "#91bfdb", 
+                     "Excellent" = "#4575b4")
+
+hdb_maturity_wgs84$color <- maturity_colors[hdb_maturity_wgs84$maturity_level]
+
+# Create interactive map with filtering capabilities
+maturity_map <- leaflet() %>%
+  addTiles() %>%
+  # Add 20-minute walking buffers (sample)
+  addPolygons(
+    data = hdb_buffers_wgs84,
+    fillColor = "blue",
+    fillOpacity = 0.05,
+    color = "blue",
+    weight = 1,
+    popup = ~paste("<b>20-Minute Walking Buffer</b><br>",
+                   "Radius: 1,600 meters"),
+    group = "20-min Walking Buffer (Sample)"
+  ) %>%
+  # Add HDB points by maturity level (separate groups for filtering)
+  addCircleMarkers(
+    data = hdb_maturity_wgs84 %>% filter(maturity_level == "Excellent"),
+    radius = 2,
+    color = "#4575b4",
+    fillOpacity = 0.6,
+    stroke = FALSE,
+    popup = ~paste("<b>HDB Building</b><br>",
+                   "Name:", hdb_name, "<br>",
+                   "<b>Maturity Score:", maturity_score, "/250</b><br>",
+                   "<b>Level:", maturity_level, "</b><br><br>",
+                   "<b>Accessibility (20-min walk):</b><br>",
+                   "🏫 Schools:", schools_within_20min, "<br>",
+                   "🏥 Clinics:", clinics_within_20min, "<br>",
+                   "🛒 Supermarkets:", supermarkets_within_20min, "<br>",
+                   "🍜 Hawker Centres:", hawker_centres_within_20min, "<br>",
+                   "🌳 Parks:", parks_within_20min, "<br><br>",
+                   "<b>Nearest Distances:</b><br>",
+                   "School:", round(nearest_school_dist, 0), "m", 
+                   "(", school_access_level, ")<br>",
+                   "Clinic:", round(nearest_clinic_dist, 0), "m",
+                   "(", clinic_access_level, ")<br>",
+                   "Supermarket:", round(nearest_supermarket_dist, 0), "m",
+                   "(", supermarket_access_level, ")<br>",
+                   "Hawker Centre:", round(nearest_hawker_dist, 0), "m",
+                   "(", hawker_access_level, ")<br>",
+                   "Park:", round(nearest_park_dist, 0), "m",
+                   "(", park_access_level, ")"),
+     group = "Excellent (200-250)"
+  ) %>%
+  addCircleMarkers(
+    data = hdb_maturity_wgs84 %>% filter(maturity_level == "Good"),
+    radius = 3,
+    color = "#91bfdb",
+    fillOpacity = 0.8,
+    stroke = FALSE,
+    popup = ~paste("<b>HDB Building</b><br>",
+                   "Name:", hdb_name, "<br>",
+                   "<b>Maturity Score:", maturity_score, "/250</b><br>",
+                   "<b>Level:", maturity_level, "</b><br><br>",
+                   "<b>Accessibility (20-min walk):</b><br>",
+                   "🏫 Schools:", schools_within_20min, "<br>",
+                   "🏥 Clinics:", clinics_within_20min, "<br>",
+                   "🛒 Supermarkets:", supermarkets_within_20min, "<br>",
+                   "🍜 Hawker Centres:", hawker_centres_within_20min, "<br>",
+                   "🌳 Parks:", parks_within_20min, "<br><br>",
+                   "<b>Nearest Distances:</b><br>",
+                   "School:", round(nearest_school_dist, 0), "m", 
+                   "(", school_access_level, ")<br>",
+                   "Clinic:", round(nearest_clinic_dist, 0), "m",
+                   "(", clinic_access_level, ")<br>",
+                   "Supermarket:", round(nearest_supermarket_dist, 0), "m",
+                   "(", supermarket_access_level, ")<br>",
+                   "Hawker Centre:", round(nearest_hawker_dist, 0), "m",
+                   "(", hawker_access_level, ")<br>",
+                   "Park:", round(nearest_park_dist, 0), "m",
+                   "(", park_access_level, ")"),
+     group = "Good (150-199)"
+  ) %>%
+  addCircleMarkers(
+    data = hdb_maturity_wgs84 %>% filter(maturity_level == "Moderate"),
+    radius = 4,
+    fillColor = "#fee090",
+    fillOpacity = 0.9,
+    stroke = TRUE,
+    color = "#000000",
+    weight = 2,
+    popup = ~paste("<b>HDB Building</b><br>",
+                   "Name:", hdb_name, "<br>",
+                   "<b>Maturity Score:", maturity_score, "/250</b><br>",
+                   "<b>Level:", maturity_level, "</b><br><br>",
+                   "<b>Accessibility (20-min walk):</b><br>",
+                   "🏫 Schools:", schools_within_20min, "<br>",
+                   "🏥 Clinics:", clinics_within_20min, "<br>",
+                   "🛒 Supermarkets:", supermarkets_within_20min, "<br>",
+                   "🍜 Hawker Centres:", hawker_centres_within_20min, "<br>",
+                   "🌳 Parks:", parks_within_20min, "<br><br>",
+                   "<b>Nearest Distances:</b><br>",
+                   "School:", round(nearest_school_dist, 0), "m", 
+                   "(", school_access_level, ")<br>",
+                   "Clinic:", round(nearest_clinic_dist, 0), "m",
+                   "(", clinic_access_level, ")<br>",
+                   "Supermarket:", round(nearest_supermarket_dist, 0), "m",
+                   "(", supermarket_access_level, ")<br>",
+                   "Hawker Centre:", round(nearest_hawker_dist, 0), "m",
+                   "(", hawker_access_level, ")<br>",
+                   "Park:", round(nearest_park_dist, 0), "m",
+                   "(", park_access_level, ")"),
+     group = "Moderate (100-149)"
+  ) %>%
+  addCircleMarkers(
+    data = hdb_maturity_wgs84 %>% filter(maturity_level == "Basic"),
+    radius = 5,
+    fillColor = "#fc8d59",
+    fillOpacity = 1.0,
+    stroke = TRUE,
+    color = "#000000",
+    weight = 3,
+    popup = ~paste("<b>HDB Building</b><br>",
+                   "Name:", hdb_name, "<br>",
+                   "<b>Maturity Score:", maturity_score, "/250</b><br>",
+                   "<b>Level:", maturity_level, "</b><br><br>",
+                   "<b>Accessibility (20-min walk):</b><br>",
+                   "🏫 Schools:", schools_within_20min, "<br>",
+                   "🏥 Clinics:", clinics_within_20min, "<br>",
+                   "🛒 Supermarkets:", supermarkets_within_20min, "<br>",
+                   "🍜 Hawker Centres:", hawker_centres_within_20min, "<br>",
+                   "🌳 Parks:", parks_within_20min, "<br><br>",
+                   "<b>Nearest Distances:</b><br>",
+                   "School:", round(nearest_school_dist, 0), "m", 
+                   "(", school_access_level, ")<br>",
+                   "Clinic:", round(nearest_clinic_dist, 0), "m",
+                   "(", clinic_access_level, ")<br>",
+                   "Supermarket:", round(nearest_supermarket_dist, 0), "m",
+                   "(", supermarket_access_level, ")<br>",
+                   "Hawker Centre:", round(nearest_hawker_dist, 0), "m",
+                   "(", hawker_access_level, ")<br>",
+                   "Park:", round(nearest_park_dist, 0), "m",
+                   "(", park_access_level, ")"),
+     group = "Basic (50-99)"
+  ) %>%
+  addCircleMarkers(
+    data = hdb_maturity_wgs84 %>% filter(maturity_level == "Poor"),
+    radius = 6,
+    fillColor = "#d73027",
+    fillOpacity = 1.0,
+    stroke = TRUE,
+    color = "#000000",
+    weight = 4,
+    popup = ~paste("<b>HDB Building</b><br>",
+                   "Name:", hdb_name, "<br>",
+                   "<b>Maturity Score:", maturity_score, "/250</b><br>",
+                   "<b>Level:", maturity_level, "</b><br><br>",
+                   "<b>Accessibility (20-min walk):</b><br>",
+                   "🏫 Schools:", schools_within_20min, "<br>",
+                   "🏥 Clinics:", clinics_within_20min, "<br>",
+                   "🛒 Supermarkets:", supermarkets_within_20min, "<br>",
+                   "🍜 Hawker Centres:", hawker_centres_within_20min, "<br>",
+                   "🌳 Parks:", parks_within_20min, "<br><br>",
+                   "<b>Nearest Distances:</b><br>",
+                   "School:", round(nearest_school_dist, 0), "m", 
+                   "(", school_access_level, ")<br>",
+                   "Clinic:", round(nearest_clinic_dist, 0), "m",
+                   "(", clinic_access_level, ")<br>",
+                   "Supermarket:", round(nearest_supermarket_dist, 0), "m",
+                   "(", supermarket_access_level, ")<br>",
+                   "Hawker Centre:", round(nearest_hawker_dist, 0), "m",
+                   "(", hawker_access_level, ")<br>",
+                   "Park:", round(nearest_park_dist, 0), "m",
+                   "(", park_access_level, ")"),
+     group = "Poor (0-49)"
+  ) %>%
+  # Add schools
+  addCircleMarkers(
+    data = schools_wgs84,
+    radius = 5,
+    color = "blue",
+    fillOpacity = 0.8,
+    popup = ~paste("<b>School</b><br>", "Name:", school_name),
+    group = "Schools"
+  ) %>%
+  # Add clinics
+  addCircleMarkers(
+    data = clinics_wgs84,
+    radius = 5,
+    color = "green",
+    fillOpacity = 0.8,
+    popup = ~paste("<b>CHAS Clinic</b><br>", "Name:", Name),
+    group = "Clinics"
+  ) %>%
+  # Add supermarkets
+  addCircleMarkers(
+    data = supermarkets_wgs84,
+    radius = 5,
+    color = "orange",
+    fillOpacity = 0.8,
+    popup = ~paste("<b>Supermarket</b><br>", "Name:", business_name, "<br>",
+                   "Address:", premise_address),
+    group = "Supermarkets"
+  ) %>%
+  # Add hawker centres
+  addCircleMarkers(
+    data = hawker_wgs84,
+    radius = 5,
+    color = "purple",
+    fillOpacity = 0.8,
+    popup = ~paste("<b>Hawker Centre</b><br>", "Name:", name_of_centre, "<br>",
+                   "Type:", type_of_centre),
+    group = "Hawker Centres"
+  ) %>%
+  # Add parks
+  addPolygons(
+    data = parks_wgs84,
+    fillColor = "darkgreen",
+    fillOpacity = 0.4,
+    color = "green",
+    weight = 2,
+    popup = ~paste("<b>Park</b><br>", "Name:", NAME, "<br>",
+                   "Type:", L_CODE),
+    group = "Parks"
+  ) %>%
+  # Add legend
+  addLegend(
+    position = "bottomright",
+    colors = c("#4575b4", "#91bfdb", "#fee090", "#fc8d59", "#d73027"),
+    labels = c("Excellent (200-250)", "Good (150-199)", "Moderate (100-149)", 
+               "Basic (50-99)", "Poor (0-49)"),
+    title = "20-Min City Maturity",
+    opacity = 0.8
+  ) %>%
+  addLayersControl(
+    overlayGroups = c("Excellent (200-250)", "Good (150-199)", "Moderate (100-149)", 
+                      "Basic (50-99)", "Poor (0-49)", "Schools", "Clinics", 
+                      "Supermarkets", "Hawker Centres", "Parks", "20-min Walking Buffer (Sample)"),
+    options = layersControlOptions(collapsed = FALSE)
+  ) %>%
+  setView(lng = 103.8, lat = 1.35, zoom = 11)
+
+maturity_map
+```
+
+## Problematic Areas Analysis
+
+### Identifying Accessibility Gaps
+
+```{r problematic-analysis}
+# Identify problematic HDBs
+problematic_hdb <- hdb_maturity %>%
+  filter(maturity_level %in% c("Moderate", "Basic", "Poor")) %>%
+  arrange(maturity_score)
+
+cat("PROBLEMATIC HDB BUILDINGS ANALYSIS\n")
+cat("=====================================\n")
+cat("Total problematic HDBs:", nrow(problematic_hdb), "\n\n")
+
+if (nrow(problematic_hdb) > 0) {
+  # Display problematic HDBs
+  kable(problematic_hdb,
+        caption = "HDB Buildings with Moderate, Basic, or Poor Accessibility")
+  
+  # Pattern analysis
+  cat("\nPattern Analysis of Problematic Areas:\n")
+  cat("- Average schools within 20-min:", round(mean(problematic_hdb$schools_within_20min), 1), "\n")
+  cat("- Average clinics within 20-min:", round(mean(problematic_hdb$clinics_within_20min), 1), "\n")
+  cat("- Average supermarkets within 20-min:", round(mean(problematic_hdb$supermarkets_within_20min), 1), "\n")
+  cat("- Average hawker centres within 20-min:", round(mean(problematic_hdb$hawker_centres_within_20min), 1), "\n")
+  cat("- Average parks within 20-min:", round(mean(problematic_hdb$parks_within_20min), 1), "\n")
+  cat("- Average distance to nearest school:", round(mean(problematic_hdb$nearest_school_dist), 0), "meters\n")
+  cat("- Average distance to nearest clinic:", round(mean(problematic_hdb$nearest_clinic_dist), 0), "meters\n")
+  cat("- Average distance to nearest supermarket:", round(mean(problematic_hdb$nearest_supermarket_dist), 0), "meters\n")
+  cat("- Average distance to nearest hawker centre:", round(mean(problematic_hdb$nearest_hawker_dist), 0), "meters\n")
+  cat("- Average distance to nearest park:", round(mean(problematic_hdb$nearest_park_dist), 0), "meters\n")
+  
+  # Create visualization of problematic areas
+  problematic_dist <- problematic_hdb %>%
+    group_by(maturity_level) %>%
+    summarise(
+      Count = n(),
+      Percentage = round(n() / nrow(problematic_hdb) * 100, 1),
+      .groups = 'drop'
+    )
+  
+  ggplot(problematic_dist, aes(x = reorder(maturity_level, -Count), y = Count, fill = maturity_level)) +
+    geom_col() +
+    geom_text(aes(label = paste0(Count, "\n(", Percentage, "%)")), vjust = -0.3, size = 3) +
+    scale_fill_manual(values = c("Moderate" = "#fee090", "Basic" = "#fc8d59", "Poor" = "#d73027")) +
+    labs(title = "Distribution of Problematic HDB Buildings",
+         subtitle = "Breakdown by Maturity Level",
+         x = "Maturity Level",
+         y = "Number of HDB Buildings") +
+    theme_minimal() +
+    theme(legend.position = "none",
+          plot.title = element_text(size = 16, face = "bold"))
+  
+} else {
+  cat("No problematic HDBs found!\n")
+}
+```
+
+### Focused Map of Problem Areas
+
+```{r focused-problem-map, fig.height=8}
+# Create focused map for problematic areas
+if (nrow(problematic_hdb) > 0) {
+  # Transform all data to WGS84 for leaflet (needed for focused map)
+  schools_wgs84 <- st_transform(schools_sf_proj, 4326)
+  clinics_wgs84 <- st_transform(chas_clinics_proj, 4326)
+  supermarkets_wgs84 <- st_transform(supermarkets_sf_proj, 4326)
+  hawker_wgs84 <- st_transform(hawker_centres_sf_proj, 4326)
+  parks_wgs84 <- st_transform(parks, 4326)
+  
+  # Get coordinates of problematic HDBs
+  problematic_coords <- hdb_maturity_sf %>%
+    filter(maturity_level %in% c("Moderate", "Basic", "Poor")) %>%
+    st_transform(4326)
+  
+  # Calculate bounding box for problematic areas
+  if (nrow(problematic_coords) > 0) {
+    bbox <- st_bbox(problematic_coords)
+    
+    # Create focused map
+    focused_map <- leaflet() %>%
+      addTiles() %>%
+      # Add problematic HDBs with larger markers
+      addCircleMarkers(
+        data = problematic_coords %>% filter(maturity_level == "Moderate"),
+        radius = 8,
+        fillColor = "#fee090",
+        fillOpacity = 1.0,
+        stroke = TRUE,
+        color = "#000000",
+        weight = 3,
+        popup = ~paste("<b>MODERATE ACCESSIBILITY</b><br>",
+                       "HDB:", hdb_name, "<br>",
+                       "Score:", maturity_score, "/250<br>",
+                       "Schools within 20-min:", schools_within_20min, "<br>",
+                       "Clinics within 20-min:", clinics_within_20min, "<br>",
+                       "Supermarkets within 20-min:", supermarkets_within_20min, "<br>",
+                       "Hawker Centres within 20-min:", hawker_centres_within_20min, "<br>",
+                       "Parks within 20-min:", parks_within_20min, "<br>",
+                       "Nearest school:", round(nearest_school_dist, 0), "m<br>",
+                       "Nearest clinic:", round(nearest_clinic_dist, 0), "m<br>",
+                       "Nearest supermarket:", round(nearest_supermarket_dist, 0), "m<br>",
+                       "Nearest hawker centre:", round(nearest_hawker_dist, 0), "m<br>",
+                       "Nearest park:", round(nearest_park_dist, 0), "m"),
+         group = "Moderate (100-149)"
+      ) %>%
+      addCircleMarkers(
+        data = problematic_coords %>% filter(maturity_level == "Basic"),
+        radius = 10,
+        fillColor = "#fc8d59",
+        fillOpacity = 1.0,
+        stroke = TRUE,
+        color = "#000000",
+        weight = 4,
+        popup = ~paste("<b>BASIC ACCESSIBILITY</b><br>",
+                       "HDB:", hdb_name, "<br>",
+                       "Score:", maturity_score, "/250<br>",
+                       "Schools within 20-min:", schools_within_20min, "<br>",
+                       "Clinics within 20-min:", clinics_within_20min, "<br>",
+                       "Supermarkets within 20-min:", supermarkets_within_20min, "<br>",
+                       "Hawker Centres within 20-min:", hawker_centres_within_20min, "<br>",
+                       "Parks within 20-min:", parks_within_20min, "<br>",
+                       "Nearest school:", round(nearest_school_dist, 0), "m<br>",
+                       "Nearest clinic:", round(nearest_clinic_dist, 0), "m<br>",
+                       "Nearest supermarket:", round(nearest_supermarket_dist, 0), "m<br>",
+                       "Nearest hawker centre:", round(nearest_hawker_dist, 0), "m<br>",
+                       "Nearest park:", round(nearest_park_dist, 0), "m"),
+         group = "Basic (50-99)"
+      ) %>%
+      addCircleMarkers(
+        data = problematic_coords %>% filter(maturity_level == "Poor"),
+        radius = 12,
+        fillColor = "#d73027",
+        fillOpacity = 1.0,
+        stroke = TRUE,
+        color = "#000000",
+        weight = 5,
+        popup = ~paste("<b>POOR ACCESSIBILITY</b><br>",
+                       "HDB:", hdb_name, "<br>",
+                       "Score:", maturity_score, "/250<br>",
+                       "Schools within 20-min:", schools_within_20min, "<br>",
+                       "Clinics within 20-min:", clinics_within_20min, "<br>",
+                       "Supermarkets within 20-min:", supermarkets_within_20min, "<br>",
+                       "Hawker Centres within 20-min:", hawker_centres_within_20min, "<br>",
+                       "Parks within 20-min:", parks_within_20min, "<br>",
+                       "Nearest school:", round(nearest_school_dist, 0), "m<br>",
+                       "Nearest clinic:", round(nearest_clinic_dist, 0), "m<br>",
+                       "Nearest supermarket:", round(nearest_supermarket_dist, 0), "m<br>",
+                       "Nearest hawker centre:", round(nearest_hawker_dist, 0), "m<br>",
+                       "Nearest park:", round(nearest_park_dist, 0), "m"),
+         group = "Poor (0-39)"
+      ) %>%
+      # Add nearby schools, clinics, and supermarkets
+      addCircleMarkers(
+        data = schools_wgs84,
+        radius = 6,
+        color = "blue",
+        fillOpacity = 0.8,
+        popup = ~paste("School<br>", "Name:", school_name),
+        group = "Schools"
+      ) %>%
+      addCircleMarkers(
+        data = clinics_wgs84,
+        radius = 6,
+        color = "green",
+        fillOpacity = 0.8,
+        popup = ~paste("CHAS Clinic<br>", "Name:", Name),
+        group = "Clinics"
+      ) %>%
+      addCircleMarkers(
+        data = supermarkets_wgs84,
+        radius = 6,
+        color = "orange",
+        fillOpacity = 0.8,
+        popup = ~paste("Supermarket<br>", "Name:", business_name),
+        group = "Supermarkets"
+      ) %>%
+      addCircleMarkers(
+        data = hawker_wgs84,
+        radius = 6,
+        color = "purple",
+        fillOpacity = 0.8,
+        popup = ~paste("Hawker Centre<br>", "Name:", name_of_centre),
+        group = "Hawker Centres"
+      ) %>%
+      addPolygons(
+        data = parks_wgs84,
+        fillColor = "darkgreen",
+        fillOpacity = 0.4,
+        color = "green",
+        weight = 2,
+        popup = ~paste("Park<br>", "Name:", NAME),
+        group = "Parks"
+      ) %>%
+      addLayersControl(
+        overlayGroups = c("Moderate (100-149)", "Basic (50-99)", "Poor (0-49)", 
+                          "Schools", "Clinics", "Supermarkets", "Hawker Centres", "Parks"),
+        options = layersControlOptions(collapsed = FALSE)
+      ) %>%
+      fitBounds(bbox$xmin, bbox$ymin, bbox$xmax, bbox$ymax)
+    
+    focused_map
+  }
+}
+```
+
+## Key Insights and Findings
+
+### Accessibility Insights
+
+```{r insights}
+# Generate key insights
+cat("KEY INSIGHTS FROM 20-MINUTE CITY MATURITY ASSESSMENT\n")
+cat("=====================================================\n\n")
+
+# Top performing HDBs
+top_hdb <- hdb_maturity %>% 
+  filter(maturity_score == max(maturity_score)) %>%
+  slice(1)
+
+cat("🏆 BEST ACCESSIBILITY:\n")
+cat("  HDB:", top_hdb$hdb_name, "\n")
+cat("  Maturity Score:", top_hdb$maturity_score, "/250\n")
+cat("  Schools within 20-min:", top_hdb$schools_within_20min, "\n")
+cat("  Clinics within 20-min:", top_hdb$clinics_within_20min, "\n")
+cat("  Supermarkets within 20-min:", top_hdb$supermarkets_within_20min, "\n")
+cat("  Hawker Centres within 20-min:", top_hdb$hawker_centres_within_20min, "\n")
+cat("  Parks within 20-min:", top_hdb$parks_within_20min, "\n\n")
+
+# Coverage statistics
+excellent_pct <- round(sum(hdb_maturity$maturity_level == "Excellent") / nrow(hdb_maturity) * 100, 1)
+good_plus_pct <- round(sum(hdb_maturity$maturity_level %in% c("Excellent", "Good")) / nrow(hdb_maturity) * 100, 1)
+
+cat("📊 COVERAGE STATISTICS:\n")
+cat("  Excellent accessibility:", excellent_pct, "%\n")
+cat("  Good or better accessibility:", good_plus_pct, "%\n")
+cat("  Requires improvement:", 100 - good_plus_pct, "%\n\n")
+
+# District rankings
+best_district <- district_maturity_summary$NAME_1[1]
+worst_district <- district_maturity_summary$NAME_1[nrow(district_maturity_summary)]
+
+cat("🏙️ DISTRICT PERFORMANCE:\n")
+cat("  Best district:", best_district, 
+    "(Score:", district_maturity_summary$Avg_Maturity_Score[1], ")\n")
+cat("  Needs most improvement:", worst_district,
+    "(Score:", district_maturity_summary$Avg_Maturity_Score[nrow(district_maturity_summary)], ")\n\n")
+
+# Accessibility gaps
+school_gap <- sum(hdb_maturity$schools_within_20min == 0)
+clinic_gap <- sum(hdb_maturity$clinics_within_20min == 0)
+
+cat("⚠️ ACCESSIBILITY GAPS:\n")
+cat("  HDBs without school access:", school_gap, 
+    "(", round(school_gap/nrow(hdb_maturity)*100, 1), "%)\n")
+cat("  HDBs without clinic access:", clinic_gap,
+    "(", round(clinic_gap/nrow(hdb_maturity)*100, 1), "%)\n")
+supermarket_gap <- sum(hdb_maturity$supermarkets_within_20min == 0)
+hawker_gap <- sum(hdb_maturity$hawker_centres_within_20min == 0)
+cat("  HDBs without supermarket access:", supermarket_gap,
+    "(", round(supermarket_gap/nrow(hdb_maturity)*100, 1), "%)\n")
+cat("  HDBs without hawker centre access:", hawker_gap,
+    "(", round(hawker_gap/nrow(hdb_maturity)*100, 1), "%)\n")
+park_gap <- sum(hdb_maturity$parks_within_20min == 0)
+cat("  HDBs without park access:", park_gap,
+    "(", round(park_gap/nrow(hdb_maturity)*100, 1), "%)\n")
+```
+
+### Research Implications
+
+Based on this 20-minute city maturity assessment using schools and clinics as pilot indicators:
+
+**Strengths:**
+1. Majority of HDB buildings have reasonable access to basic services
+2. Urban planning shows good integration of residential and service infrastructure
+3. District-level variations provide targets for improvement
+
+**Areas for Improvement:**
+1. Some HDB buildings lack adequate clinic accessibility
+2. Peripheral areas may need additional service provisions
+3. Walking distance accessibility could be enhanced with better facility distribution
+
+**Next Steps for Comprehensive Assessment:**
+1. **Add remaining elements**: Parks, retail facilities, food establishments
+2. **Consider actual walking routes**: Integrate road networks and pedestrian paths
+3. **Population weighting**: Consider resident density in maturity calculations
+4. **Service quality metrics**: Include capacity and quality of facilities
+5. **Temporal analysis**: Account for operating hours and peak times
+
+## Future Enhancements
+
+This maturity assessment framework can be expanded to include:
+
+1. **Additional Urban Elements**: Parks, retail, food establishments, community facilities
+2. **Route-based Analysis**: Actual walking routes using street networks
+3. **Multi-modal Accessibility**: Include cycling and public transport
+4. **Demographic Integration**: Population density and age-specific needs
+5. **Temporal Dynamics**: Operating hours and service availability
+
+# Conclusion
+
+This analysis demonstrates the spatial distribution of HDB buildings and schools across Singapore's five administrative districts. The data shows:
+
+**HDB Buildings Distribution:**
+- **West District** has the highest concentration of HDB buildings (3,020)
+- **North-East District** follows closely with 2,951 buildings
+- **Central District** has 2,596 buildings
+- **East District** has 2,263 buildings
+- **North District** has 1,999 buildings
+
+**Schools Distribution:**
+- **337 schools** successfully mapped across Singapore
+- **100% success rate** in obtaining geographical coordinates
+- Schools distributed across all five administrative districts
+- Mix of primary, secondary, junior colleges, and specialized schools
+
+**Combined Infrastructure:**
+- **HDB to School ratio** of approximately 30:1, indicating good educational accessibility
+- Both HDB buildings and schools show similar spatial distribution patterns
+- Strong correlation between residential density and educational facilities
+
+The foundation is now established for building a comprehensive 20-minute city analysis framework that incorporates both residential infrastructure (HDB buildings) and essential services (schools) to assess accessibility and livability across Singapore.
+
+---
+
+*This analysis uses open data sources and spatial analysis techniques to support evidence-based urban planning decisions for the 20-minute city concept in Singapore.*
